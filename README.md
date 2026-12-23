@@ -1,10 +1,31 @@
 # herdr-reminder
 
-herdr 批量完成提醒，2026-11-03 从 Port Dashboard 的 `ai-global` 规则拆出来独立运行，PD 出问题不影响它。
+English | [简体中文](README.zh-CN.md)
 
-- 规则：Agent 从工作中变成完成/等待操作就记下；攒够 2 个（绿色 `done` 或粉色 `blocked` 均可）、没有 Agent 在忙、距上次超过 10 分钟 → 随机播放 `pomodoro\sounds\任务结束播放` 里的一条语音，弹 herdr 通知（标题=台词，正文=任务名），抖动 herdr 窗口，并写入 `runtime\alerts.json`。
-- 手机推送：`herdr-phone-panel` 读取 `runtime\alerts.json`，手机标题固定为“herdr需要你处理”。
-- 运行：计划任务 `HerdrReminder`（登录时、最高权限、失败每分钟重启），`pythonw` 无窗口，每 5 秒通过命名管道问一次 herdr。
-- 安装/重启：`install.ps1`；停止：`stop.ps1`（`-Uninstall` 删除任务）；验收：`python reminder.pyw --test`。
-- 日志：`runtime\reminder.log`；PID：`runtime\reminder.pid`。
-- `window_alert.py` 复制自 galgame-alarm，`herdr_pipe.py` 复制自 herdr-session-parking。
+Start several AI agents in [Herdr](https://github.com/herdrdev/herdr), do something else, and get **one** reminder when the batch is ready for you, not one per agent.
+
+It fires when all three are true:
+
+1. at least 2 agents have gone from working to done, or are blocked and waiting for you;
+2. no agent is still working;
+3. the last reminder was more than 10 minutes ago.
+
+Then it plays a random sound, shows a Herdr notification with the task names, shakes the Herdr window and writes `runtime/alerts.json`. [herdr-phone-panel](https://github.com/sudo-ciallo-world/herdr-phone-panel) reads that file to push the reminder to a phone.
+
+## Set up
+
+Windows, Python 3 and a running Herdr. The paths are the ones from my PC, so change these first:
+
+- `herdr_pipe.py`: `DEFAULT_SOCKET`, the path of your `herdr.sock`
+- `reminder.pyw`: `SOUND_DIR`, a folder with your own sound files (none are included)
+- `install.ps1`: `$python`, the path of your `pythonw.exe`
+
+Then:
+
+```powershell
+python reminder.pyw --test   # fire one reminder now
+.\install.ps1                # run at logon as administrator, no window
+.\stop.ps1                   # stop it; add -Uninstall to remove the task
+```
+
+It asks Herdr for the agent states through its named pipe every 5 seconds. Herdr runs elevated on my PC, which is why the task does too: a normal process cannot open that pipe. The log is in `runtime/reminder.log`.
