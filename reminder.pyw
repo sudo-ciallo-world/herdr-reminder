@@ -3,6 +3,7 @@
 规则：某个 agent 从"工作中"变成"完成/等待操作"就记下来（被别的 agent 派出的子会话不算）；
 攒够 2 个（完成或等待操作均可）、此刻没有 agent 在工作、距上次提醒超过 10 分钟
 → 随机放一条语音 + herdr 弹窗（标题=台词，正文=任务名）+ 抖窗口 + 写 alerts.json 给手机推送。
+抖的时候窗口上贴「按住后退侧键」小卡（侧键脚本画）；他按住跳走就停抖。人在电脑前拖满 3 分钟抖得更厉害。
 
 用法：pythonw reminder.pyw          常驻
       python  reminder.pyw --test   立刻触发一次提醒后退出（验收用）
@@ -66,11 +67,14 @@ def fire(titles):
             winsound.PlaySound(str(wav), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
         except RuntimeError as exc:
             log(f"play failed: {exc}")
+    attention = window_alert.start_attention({"ui_alert": True, "ui_alert_amplitude": 14}, log=log)
+    # 人已经在 Herdr 里就不晃，侧键那句写进同一个弹窗，不另外摆东西
+    here = attention.get("attention") == "already_focused"
     try:
-        herdr_pipe.call("notification.show", {"title": line, "body": body, "sound": "none"})
+        herdr_pipe.call("notification.show", {
+            "title": line, "body": f"按住后退侧键 → 下一个 | {body}" if here else body, "sound": "none"})
     except Exception as exc:  # noqa: BLE001
         log(f"herdr popup failed: {exc}")
-    attention = window_alert.start_attention({"ui_alert": True, "ui_alert_amplitude": 14}, log=log)
     write_feed({"id": uuid.uuid4().hex, "at_epoch": time.time(), "title": line, "body": body})
     log(f"ALERT {line} | {body} | sound={wav.name if wav else '-'} | window={attention.get('attention') or attention.get('error')}")
 
@@ -106,6 +110,7 @@ def run():
         log("another instance is running; exit")
         return
     PID.write_text(str(os.getpid()))
+    window_alert.listen_for_ack()
     log(f"started pid={os.getpid()} policy=done-or-blocked skip=spawned_by min_pending={MIN_PENDING} cooldown={COOLDOWN_SECONDS}")
     previous = {}     # pane_id -> 上一轮状态
     pending = {}      # pane_id -> 任务标题

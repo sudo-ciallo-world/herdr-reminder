@@ -107,6 +107,14 @@ KERNEL32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD,
                                                 wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
 KERNEL32.QueryFullProcessImageNameW.restype = wintypes.BOOL
 KERNEL32.CloseHandle.argtypes = [wintypes.HANDLE]
+KERNEL32.CreateEventW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+KERNEL32.CreateEventW.restype = wintypes.HANDLE
+KERNEL32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+KERNEL32.WaitForSingleObject.restype = wintypes.DWORD
+KERNEL32.GetTickCount.restype = wintypes.DWORD
+USER32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+USER32.RegisterWindowMessageW.restype = wintypes.UINT
+USER32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 KERNEL32.CloseHandle.restype = wintypes.BOOL
 
 
@@ -317,6 +325,40 @@ def stop_attention(reason: str = "stopped") -> None:
     _ATTENTION.cancel(reason)
 
 
+CUE_MESSAGE = USER32.RegisterWindowMessageW("FocusFlowHerdrCue")
+ACK_EVENT = "Local\\HerdrReminderAck"
+LATE_SECONDS = 180          # 人在电脑前又拖了这么久：晃得更厉害，小卡变橙换一句话
+LATE_AMPLITUDE, LATE_CYCLES = 26, 5
+
+
+def send_cue(hwnd: int, late: bool = False) -> None:
+    """让侧键脚本（mouse-next-pending）在晃着的窗口上贴「按住后退侧键」；hwnd=0 = 收起来。脚本没开就没人理，不影响提醒。"""
+    USER32.PostMessageW(wintypes.HWND(0xFFFF), CUE_MESSAGE, hwnd, int(late))
+
+
+def user_idle_seconds() -> float:
+    class LastInput(ctypes.Structure):
+        _fields_ = [("size", wintypes.UINT), ("tick", wintypes.DWORD)]
+
+    info = LastInput(ctypes.sizeof(LastInput), 0)
+    if not USER32.GetLastInputInfo(ctypes.byref(info)):
+        return 0.0
+    return ((KERNEL32.GetTickCount() - info.tick) & 0xFFFFFFFF) / 1000
+
+
+def listen_for_ack() -> None:
+    """他按住后退侧键跳走了：马上停晃。平时睡在事件上，不轮询。"""
+    handle = KERNEL32.CreateEventW(None, False, False, ACK_EVENT)
+    if not handle:
+        return
+
+    def wait() -> None:
+        while KERNEL32.WaitForSingleObject(handle, 0xFFFFFFFF) == 0:
+            stop_attention("jumped")
+
+    threading.Thread(target=wait, name="herdr-ack", daemon=True).start()
+
+
 def _run_attention(window: dict[str, Any], rule: dict[str, Any], state: _AttentionState,
                    stop_event: threading.Event, log: Any) -> None:
     hwnd = int(window["hwnd"])
@@ -326,6 +368,7 @@ def _run_attention(window: dict[str, Any], rule: dict[str, Any], state: _Attenti
     cycles = int(rule.get("ui_alert_cycles", DEFAULT_CYCLES) or DEFAULT_CYCLES)
     delay = float(rule.get("ui_alert_shake_delay", DEFAULT_SHAKE_DELAY_SECONDS) or 0.0)
     started = time.monotonic()
+    waited = 0.0
     reason = ""
     error = ""
     try:
@@ -342,12 +385,14 @@ def _run_attention(window: dict[str, Any], rule: dict[str, Any], state: _Attenti
             if max_seconds > 0 and time.monotonic() - started >= max_seconds:
                 reason = "timeout"
                 break
+            late = waited >= LATE_SECONDS
+            send_cue(hwnd, late)
             try:
                 flash_until_focus(hwnd)
             except Exception as exc:  # noqa: BLE001
                 error = error or f"flash failed: {exc}"
                 if log is not None:
-                    log.exception("flash failed")
+                    log("flash failed")
             with state._lock:
                 state.flashes += 1
             try:
@@ -356,12 +401,13 @@ def _run_attention(window: dict[str, Any], rule: dict[str, Any], state: _Attenti
                     moved, shake_error = False, ""
                 else:
                     moved, _restored, shake_error = shake(
-                        hwnd, amplitude=amplitude, cycles=cycles, delay=delay,
+                        hwnd, amplitude=max(amplitude, LATE_AMPLITUDE) if late else amplitude,
+                        cycles=max(cycles, LATE_CYCLES) if late else cycles, delay=delay,
                     )
             except Exception as exc:  # noqa: BLE001
                 reason = f"shake failed: {exc}"
                 if log is not None:
-                    log.exception("shake failed")
+                    log("shake failed")
                 break
             if moved:
                 with state._lock:
@@ -371,16 +417,22 @@ def _run_attention(window: dict[str, Any], rule: dict[str, Any], state: _Attenti
                 # 提醒必须持续到窗口获得焦点为止，不能因一次抖动失败就整体中止。
                 with state._lock:
                     state.error = shake_error
+            if user_idle_seconds() < 60:
+                waited += interval  # 人不在的时间不算拖
             if stop_event.wait(interval):
                 reason = state.reason or "replaced"
                 break
     finally:
+        if reason != "replaced":
+            send_cue(0)
+        if log is not None:
+            log(f"attention ended: {reason or error} after {time.monotonic() - started:.0f}s")
         if USER32.IsWindow(hwnd):
             try:
                 stop_flash(hwnd)
             except Exception as exc:  # noqa: BLE001
                 if log is not None:
-                    log.exception("stop_flash failed")
+                    log("stop_flash failed")
         with state._lock:
             state.stopped_at = time.time()
             state.reason = reason

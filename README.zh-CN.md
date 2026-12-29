@@ -10,3 +10,4 @@ herdr 批量完成提醒，2026-11-03 从 Port Dashboard 的 `ai-global` 规则�
 - 安装/重启：`install.ps1`；停止：`stop.ps1`（`-Uninstall` 删除任务）；验收：`python reminder.pyw --test`。
 - 日志：`runtime\reminder.log`；PID：`runtime\reminder.pid`。
 - `window_alert.py` 复制自 galgame-alarm，`herdr_pipe.py` 复制自 herdr-session-parking。
+- 侧键小卡：窗口晃动时广播窗口消息 `FocusFlowHerdrCue`，由 `mouse-next-pending\NextPending.ahk` 在晃着的窗口上画「按住后退侧键」；他长按跳走后脚本点亮事件 `Local\HerdrReminderAck`，这边立刻停晃。人在电脑前拖满 3 分钟晃得更厉害。
