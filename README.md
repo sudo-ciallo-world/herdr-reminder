@@ -29,3 +29,4 @@ python reminder.pyw --test   # fire one reminder now
 ```
 
 It asks Herdr for the agent states through its named pipe every 5 seconds. Herdr runs elevated on my PC, which is why the task does too: a normal process cannot open that pipe. The log is in `runtime/reminder.log`.
+- Side-button cue: while the window shakes, the service broadcasts the `FocusFlowHerdrCue` window message and `mouse-next-pending\NextPending.ahk` draws a small card on the shaking window. A long press jumps to the next pending item and sets the `Local\HerdrReminderAck` event, which stops the shaking at once. After 3 minutes of being ignored while the user is present, the shake gets stronger.
