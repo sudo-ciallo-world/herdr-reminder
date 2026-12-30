@@ -75,7 +75,11 @@ def fire(titles):
             "title": line, "body": f"按住后退侧键 → 下一个 | {body}" if here else body, "sound": "none"})
     except Exception as exc:  # noqa: BLE001
         log(f"herdr popup failed: {exc}")
-    write_feed({"id": uuid.uuid4().hex, "at_epoch": time.time(), "title": line, "body": body})
+    try:
+        write_feed({"id": uuid.uuid4().hex, "at_epoch": time.time(), "title": line, "body": body})
+    except (OSError, ValueError, TypeError) as exc:
+        # Desktop delivery already happened. Replaying the batch would repeat it every tick.
+        log(f"phone feed failed: {type(exc).__name__}")
     log(f"ALERT {line} | {body} | sound={wav.name if wav else '-'} | window={attention.get('attention') or attention.get('error')}")
 
 
@@ -104,6 +108,11 @@ def effective_status(agent):
     return status
 
 
+def _identity(a):
+    session = a.get("agent_session") or {}
+    return (a.get("pane_id"), a.get("terminal_id"), session.get("value") if isinstance(session, dict) else None)
+
+
 def run():
     mutex = single_instance()
     if mutex is None:
@@ -112,8 +121,8 @@ def run():
     PID.write_text(str(os.getpid()))
     window_alert.listen_for_ack()
     log(f"started pid={os.getpid()} policy=done-or-blocked skip=spawned_by min_pending={MIN_PENDING} cooldown={COOLDOWN_SECONDS}")
-    previous = {}     # pane_id -> 上一轮状态
-    pending = {}      # pane_id -> 任务标题
+    previous = {}     # pane + terminal + session -> 上一轮状态
+    pending = {}      # 同一会话的任务标题
     last_alert = 0.0
     failures = 0
     while True:
@@ -132,14 +141,14 @@ def run():
         # 不计入完成数，也不算"有人在忙"。
         agents = [a for a in agents if not (a.get("tokens") or {}).get("spawned_by")]
         try:
-            status = {a["pane_id"]: effective_status(a) for a in agents if a.get("pane_id")}
+            status = {_identity(a): effective_status(a) for a in agents if a.get("pane_id")}
             for a in agents:
-                pane, now = a.get("pane_id"), effective_status(a)
+                pane, now = _identity(a), effective_status(a)
                 finished = now in FINISHED or (
                     now == "idle" and a.get("agent") == "agy"
                     and (a.get("tokens") or {}).get("agy_db_state") == "idle")
                 if finished and previous.get(pane) in BUSY:
-                    pending[pane] = a.get("title") or a.get("display_agent") or a.get("agent") or pane
+                    pending[pane] = a.get("title") or a.get("display_agent") or a.get("agent") or pane[0]
                 elif not finished:
                     pending.pop(pane, None)
             for pane in [p for p in pending if p not in status]:
